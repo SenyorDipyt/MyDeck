@@ -1,0 +1,9 @@
+/MyDeck.exe
+/release/
+/config.json*
+*.log
+*.zip
+.vs/
+bin/
+obj/
+/log.txt
