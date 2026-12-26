@@ -36,6 +36,75 @@ function beep(name) {
   });
 }
 
+const keyLabel = c => [...MAIN, ...SIDE, ...NUM].flat().find(k => 4096 + k[1] === +c)?.[0] || _('клавиша') + ' ' + (c & 511);
+
+function Actions({name, bindings, selected, select, play, reorder}) {
+  const group = useRef(null), drag = useRef(null), previous = useRef({});
+  const [over, setOver] = useState(null);
+  const rows = Object.entries(bindings).sort(([a,x],[b,y]) =>
+    (x.position || 0) - (y.position || 0) || +a - +b);
+  const order = rows.map(([k]) => k).join(',');
+  React.useLayoutEffect(() => {
+    const next = {};
+    for (const row of group.current.children) {
+      const k = row.dataset.id;
+      next[k] = row.offsetTop;
+      const delta = previous.current[k] - next[k];
+      if (delta && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+        row.animate([{transform:'translateY(' + delta + 'px)'}, {transform:'none'}],
+          {duration:210, easing:'cubic-bezier(.2,.8,.2,1)'});
+    }
+    previous.current = next;
+  }, [order]);
+  const clear = () => { drag.current = null; setOver(null); };
+  return <div ref={group} className="actions">{rows.map(([k,b], i) => {
+    const side = over === k && drag.current && drag.current.key !== k
+      ? (drag.current.index < i ? ' after' : ' before') : '';
+    return <div data-id={k} key={k} className={'item' + (+k === selected ? ' on' : '') + side}
+      style={{borderLeftColor: b.color || 'var(--edge)'}}
+      onDragOver={e => {
+        if (!drag.current) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(k);
+      }}
+      onDrop={e => {
+        if (!drag.current) return;
+        e.preventDefault();
+        if (drag.current.key !== k) reorder(name, drag.current.key, k);
+        clear();
+      }}>
+      <button className="grip" draggable title={_('Перетащите или используйте Alt + ↑ / ↓')}
+        onDragStart={e => {
+          drag.current = {key:k, index:i};
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', k);
+          e.dataTransfer.setDragImage(e.currentTarget.parentElement, 15, 20);
+        }} onDragEnd={clear}
+        onKeyDown={e => {
+          if (!e.altKey || !['ArrowUp','ArrowDown'].includes(e.key)) return;
+          e.preventDefault();
+          const dest = rows[i + (e.key === 'ArrowUp' ? -1 : 1)];
+          if (dest) reorder(name, k, dest[0]);
+        }}>⠿</button>
+      <button className="open" onClick={() => select(k)}>
+        <kbd>{keyLabel(k)}</kbd><span>{b.icon} <b>{b.label || _(TYPES[b.type][0])}</b><small>{b.value}</small></span><small>{b.count || 0}×</small>
+      </button>
+      <button title={_('Запустить сейчас')} onClick={() => play(b)}>▶</button>
+    </div>;
+  })}</div>;
+}
+
+function useFade(value) {
+  const [shown, update] = useState(value);
+  useEffect(() => {
+    if (value || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      update(value); return;
+    }
+    const timer = setTimeout(() => update(value), 150);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return [value || shown, value ? '' : ' closing'];
+}
+
 function App() {
   const [s, setS] = useState(null);
   const [settings, setSettings] = useState(false);
@@ -47,26 +116,59 @@ function App() {
   const [obs, setObs] = useState({scenes: [], inputs: []});
   const loadObs = () => api('obs').then(r => { setObs(r); say(r.error ? 'OBS: ' + r.error : _('OBS подключён')); beep(r.error ? 'err' : 'save'); });
   const seen = useRef(null), ref = useRef({});
-  ref.current = {edit, rec, s};
+  const [moving, setMoving] = useState(false);
+  const [showSettings, closing] = useFade(settings);
+  const [toast, fading] = useFade(note);
+  const busy = useRef(false), timer = useRef(null);
+  ref.current = {edit, rec, s, moving, sel, settings};
+  const move = async (path, profile, key, target) => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      const next = await api(path, {profile, key:String(key), target:String(target)});
+      setS(next);
+      if (!next.changed) throw Error();
+      if (path === 'move') {
+        setMoving(false); setSel(+target);
+        say(_('Клавиша изменена')); beep('save');
+      }
+    } catch {
+      say(_('Не удалось сохранить изменение')); beep('err');
+    } finally { busy.current = false; }
+  };
+  const changeKey = (id, st) => {
+    const current = ref.current;
+    if (busy.current || current.s.profile !== st.profile) return;
+    if (id === current.sel) { setMoving(false); return; }
+    if (st.profiles[st.profile][id]) {
+      say(_('Клавиша занята. Выберите другую.')); beep('err'); return;
+    }
+    move('move', st.profile, current.sel, id);
+  };
 
   const pick = (code, st = ref.current.s) => {
     const b = st.profiles[st.profile][code];
     setSel(code); setRec(false); setDraft(b ? {...b} : {type: 0, value: '', label: '', icon: '', color: ''});
     document.activeElement?.blur();
   };
-  const say = t => { setNote(t); setTimeout(() => setNote(''), 2500); };
+  const say = t => { clearTimeout(timer.current); setNote(t); timer.current = setTimeout(() => setNote(''), 2500); };
 
   useEffect(() => {
     let alive = true;
-    const tick = () => api('state', {edit: ref.current.edit && document.hasFocus()}).then(n => {
+    const tick = () => api('state', {edit: (ref.current.edit || ref.current.moving) && document.hasFocus()}).then(n => {
       if (!alive) return;
+      if (busy.current) return;
       setS(n);
-      if (seen.current !== null && n.seq !== seen.current && ref.current.edit && document.hasFocus()) { beep('key'); pick(n.last, n); }
+      if (ref.current.s && ref.current.s.profile !== n.profile) {
+        setSel(null); setDraft(null); setMoving(false); setRec(false);
+      } else if (!ref.current.settings && seen.current !== null && n.seq !== seen.current && (ref.current.edit || ref.current.moving) && document.hasFocus()) { beep('key'); if (ref.current.moving) changeKey(n.last, n); else pick(n.last, n); }
       seen.current = n.seq;
     }).catch(() => say(_('Нет связи с MyDeck. Откройте окно из значка в трее.'))).finally(() => alive && setTimeout(tick, 250));
     tick();
     const key = e => {
-      if (e.key === 'Escape' && !ref.current.rec) setSettings(false);
+      if (e.key === 'Escape' && !ref.current.rec && !busy.current) {
+        setSettings(false); setMoving(false);
+      }
       if (ref.current.rec) {
         e.preventDefault();
         if (/^(Control|Shift|Alt|Meta)/.test(e.code)) return;
@@ -74,7 +176,7 @@ function App() {
         const k = names[e.code] || e.code.replace(/^(Key|Digit)/, '');
         const combo = [e.ctrlKey && 'Ctrl', e.shiftKey && 'Shift', e.altKey && 'Alt', e.metaKey && 'Win', k].filter(Boolean).join('+');
         setDraft(d => ({...d, value: combo})); setRec(false);
-      } else if (!e.target.matches('input,select,textarea')) e.preventDefault();
+      } else if (!e.target.matches('input,select,textarea') && e.key !== 'Tab' && !['Enter',' '].includes(e.key)) e.preventDefault();
     };
     window.addEventListener('keydown', key);
     const click = e => { const t = e.target.closest('button,input[type=checkbox]'); if (t && !t.matches('.main')) beep(t.matches('.cap') ? 'key' : 'click'); };
@@ -91,17 +193,18 @@ function App() {
   document.documentElement.dataset.theme = s.theme;
   const map = s.profiles[s.profile], names = Object.keys(s.profiles);
   const set = o => api('settings', o).then(setS);
-  const profile = (action, name) => { setSel(null); api('profile', {action, name}).then(setS); };
-  const label = c => [...MAIN, ...SIDE, ...NUM].flat().find(k => 4096 + k[1] === +c)?.[0] || _('клавиша') + ' ' + (c & 511);
+  const profile = (action, name) => { setSel(null); setDraft(null); setRec(false); api('profile', {action, name}).then(setS); };
+  const label = keyLabel;
 
   const board = rows => <div className="block">{rows.map((r, i) => <div className="row" key={i}>{r.map(([n, c, w]) => {
     const id = 4096 + c, b = map[id];
-    return <button key={c} style={{'--w': w, ...(b?.color && {borderColor: b.color})}} title={b ? b.label || b.value : n} onClick={() => pick(id)}
+    return <button key={c} style={{'--w': w, ...(b?.color && {borderColor: b.color})}} title={b ? b.label || b.value : n} onClick={() => moving ? changeKey(id, s) : pick(id)}
       className={['cap', b && 'used', +sel === id && 'sel', s.last === id && s.age < 400 && 'hit'].filter(Boolean).join(' ')}>
-      <span>{_(n)}</span>{b && <b>{b.icon || b.label.slice(0, 7) || '●'}</b>}</button>;
+      <span>{_(n)}</span>{b && <b>{b.icon || (b.label || '').slice(0, 7) || '●'}</b>}</button>;
   })}</div>)}</div>;
 
   return <main>
+    <div inert={moving || showSettings ? "" : undefined}>
     <header>
       <img src="LOGO" alt="" width="52" height="52"/><div><h1>MyDeck</h1><p className={s.device ? 'ok' : 'warn'}>{s.detecting ? _('Нажмите клавишу на деке…') : (s.device ? _('Дека:') + ' ' + s.device : _('Дека не выбрана'))}</p></div>
       <button onClick={() => api('detect').then(setS)}>{_('Определить клавиатуру')}</button>
@@ -130,16 +233,26 @@ function App() {
       {names.every(n => !Object.keys(s.profiles[n]).length) && <p>{_('Пока пусто. Нажмите клавишу на деке и сохраните действие.')}</p>}
       {names.filter(n => Object.keys(s.profiles[n]).length).map(n => <div key={n}>
         <p className={n === s.profile ? 'warn' : ''}>{n}{n === s.profile && _(', активный')}</p>
-        {Object.entries(s.profiles[n]).map(([k, b]) => <div className={'item' + (n === s.profile && +k === sel ? ' on' : '')} key={k} style={{borderLeftColor: b.color || 'var(--edge)'}}>
-          <button className="open" onClick={() => api('profile', {action: 'select', name: n}).then(st => { setS(st); pick(+k, st); })}>
-            <kbd>{label(k)}</kbd><span>{b.icon} <b>{b.label || _(TYPES[b.type][0])}</b><small>{b.value}</small></span><small>{b.count || 0}×</small>
-          </button>
-          <button title={_('Запустить сейчас')} onClick={() => { const late = [1, 2, 6, 10].includes(b.type); late && say(_('Запуск через 3 секунды')); setTimeout(() => api('test', {binding: b}), late ? 3000 : 0); }}>▶</button>
-        </div>)}
+        <Actions name={n} bindings={s.profiles[n]} selected={n === s.profile ? sel : null}
+          reorder={(profile,key,target) => move('order', profile, key, target)}
+          select={k => api('profile', {action:'select', name:n}).then(st => { setS(st); pick(+k, st); })}
+          play={b => {
+            const late = [1,2,6,10].includes(b.type);
+            if (late) say(_('Запуск через 3 секунды'));
+            setTimeout(() => api('test', {binding:b}), late ? 3000 : 0);
+          }}/>
       </div>)}
     </section>
-    {draft ? <section className="editor">
-      <h2>{_('Клавиша')}{' '}{label(sel)}</h2>
+    {draft ? <section className="editor" key={sel}>
+      <div className="fields heading"><h2>{_('Клавиша')} {label(sel)}</h2>
+        {map[sel] && <button className="change" disabled={s.detecting} onClick={() => {
+          setRec(false); setNote('');
+          api('state', {edit:true}).then(st => {
+            if (st.profile !== s.profile || !st.profiles[st.profile][sel]) return;
+            seen.current = st.seq; setMoving(true);
+          }).catch(() => say(_('Не удалось сохранить изменение')));
+        }}>⇄ {_('Изменить клавишу')}</button>}
+      </div>
       <div className="fields">
         <select value={draft.type} onChange={e => setDraft({...draft, type: +e.target.value, value: ''})}>{TYPES.map(([t], i) => <option key={t} value={i}>{_(t)}</option>)}</select>
         {draft.type === 9 ? (() => {
@@ -180,7 +293,16 @@ function App() {
       </div>
     </section> : <p className="hint">{_('Нажмите клавишу на деке или щёлкните по ней здесь, чтобы назначить действие.')}</p>}
     </div>
-    {settings && <div className="overlay" onClick={e => e.target === e.currentTarget && setSettings(false)}><section className="modal" role="dialog" aria-modal="true">
+    </div>
+    {moving && <div className="overlay">
+      <section className="modal move" role="dialog" aria-modal="true">
+        <div className="fields"><h2>{_('Изменить клавишу')} · {label(sel)}</h2>
+          <button autoFocus onClick={() => !busy.current && setMoving(false)}>{_('Отмена')}</button></div>
+        <p>{_('Выберите свободную клавишу на экране или нажмите её на деке')}</p>
+        <section className="board">{board(MAIN)}{board(SIDE)}{board(NUM)}</section>
+      </section>
+    </div>}
+    {showSettings && <div className={'overlay' + closing} onClick={e => e.target === e.currentTarget && setSettings(false)}><section className="modal" role="dialog" aria-modal="true">
       <div className="fields"><h2>{_('Настройки')}</h2><button className="close" title={_('Закрыть (Esc)')} onClick={() => setSettings(false)}>✕</button></div>
       <h3>{_('Тема')}</h3>
       <div className="themes">{Object.entries(THEMES).map(([v, n]) => <button key={v} data-theme={v} className={s.theme === v ? 'on' : ''} onClick={() => set({theme: v})}>{_(n)}<i/></button>)}</div>
@@ -197,7 +319,7 @@ function App() {
         <button onClick={loadObs}>{_('Проверить связь')}</button>
       </div>
     </section></div>}
-    {note && <div className="toast" role="status">{note}</div>}
+    {toast && <div className={'toast' + fading} role="status">{toast}</div>}
   </main>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

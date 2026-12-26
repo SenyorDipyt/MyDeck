@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -19,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("MyDeck")]
 [assembly: AssemblyProduct("MyDeck")]
 [assembly: AssemblyDescription("Stream deck from a second keyboard")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Native {
     public delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
@@ -44,7 +45,7 @@ static class Native {
 }
 
 
-public class Binding { public int type { get; set; } public string value { get; set; } public string label { get; set; } public string icon { get; set; } public string color { get; set; } public int count { get; set; } }
+public class Binding { public int position { get; set; } public int type { get; set; } public string value { get; set; } public string label { get; set; } public string icon { get; set; } public string color { get; set; } public int count { get; set; } }
 public class Config {
     public string device { get; set; } public string theme { get; set; } public bool sound { get; set; } public bool osd { get; set; } public int obsPort { get; set; } public string lang { get; set; } public bool quiet { get; set; } public string obsPassword { get; set; }
     public Dictionary<string, string> points { get; set; } public string profile { get; set; }
@@ -130,14 +131,48 @@ class Engine : Form {
             x.Response.Headers["Cache-Control"] = "no-store"; x.Response.Headers["X-Content-Type-Options"] = "nosniff";
         } else if (rq.HttpMethod == "POST" && rq.Headers["X-Token"] == token) {
             var body = json.Deserialize<Dictionary<string, object>>(new StreamReader(rq.InputStream, Encoding.UTF8).ReadToEnd());
-            Api(path, body);
+            bool changed = true;
+            if (path == "/api/move" || path == "/api/order") changed = MoveAction(path, body);
+            else Api(path, body);
             var age = (DateTime.Now - lastAt).TotalMilliseconds;
             data = Encoding.UTF8.GetBytes(json.Serialize(new {
                 device = c.device == "" ? "" : Short(c.device), lang = c.lang, detecting, paused, theme = c.theme, sound = c.sound, sfx = !c.quiet, points = c.points, recording, record = string.Join("\n", rec.ToArray()), cursor = Cursor.Position.X + " " + Cursor.Position.Y, osd = c.osd, obsPort = Obs.Port(c), obsSet = !string.IsNullOrEmpty(c.obsPassword),
-                autostart = Autostart(), profile = c.profile, profiles = c.profiles, last, seq, age = Math.Min(age, 100000) }));
+                changed, autostart = Autostart(), profile = c.profile, profiles = c.profiles, last, seq, age = Math.Min(age, 100000) }));
             x.Response.ContentType = "application/json";
         } else { x.Response.StatusCode = 403; data = new byte[0]; }
         x.Response.OutputStream.Write(data, 0, data.Length); x.Response.Close();
+    }
+    // Old profiles have position zero. Match the original numeric key order.
+    static List<string> OrderedKeys(Dictionary<string, Binding> map) {
+        return map.Keys.OrderBy(k => map[k].position).ThenBy(k => {
+            int id; return int.TryParse(k, out id) ? id : int.MaxValue;
+        }).ToList();
+    }
+    bool MoveAction(string path, Dictionary<string, object> body) {
+        string profile = (string)body["profile"], key = (string)body["key"], target = (string)body["target"];
+        Dictionary<string, Binding> map;
+        if (!c.profiles.TryGetValue(profile, out map) || !map.ContainsKey(key) || key == target) return false;
+        var keys = OrderedKeys(map);
+        var original = keys.ToDictionary(k => k, k => map[k].position);
+        var binding = map[key];
+        if (path == "/api/move") {
+            int id;
+            if (profile != c.profile || map.ContainsKey(target) || !int.TryParse(target, out id)
+                || id < 4096 || id > 4607 || target != id.ToString()) return false;
+            keys[keys.IndexOf(key)] = target;
+            map.Remove(key);
+            map[target] = binding;
+        } else {
+            int index = keys.IndexOf(target);
+            if (index < 0) return false;
+            keys.Remove(key);
+            keys.Insert(index, key);
+        }
+        for (int i = 0; i < keys.Count; i++) map[keys[i]].position = i + 1;
+        if (Save()) return true;
+        if (path == "/api/move") { map.Remove(target); map[key] = binding; }
+        foreach (var pair in original) map[pair.Key].position = pair.Value;
+        return false;
     }
     void Api(string path, Dictionary<string, object> b) {
         object v;
@@ -155,7 +190,9 @@ class Engine : Form {
         if (path == "/api/bind") {
             var map = c.profiles[c.profile];
             string key = (string)b["key"]; Binding old; map.TryGetValue(key, out old);
-            if (b.ContainsKey("binding")) { var nb = json.ConvertToType<Binding>(b["binding"]); if (old != null) nb.count = old.count; map[key] = nb; } else map.Remove(key);
+            if (b.ContainsKey("binding")) { var nb = json.ConvertToType<Binding>(b["binding"]); if (old != null) nb.count = old.count;
+                nb.position = old != null ? old.position : map.Values.Select(item => item.position).DefaultIfEmpty().Max() + 1;
+                map[key] = nb; } else map.Remove(key);
         } else if (path == "/api/profile") {
             string a = (string)b["action"], n = (string)b["name"];
             if (n == "") return;
@@ -208,11 +245,12 @@ class Engine : Form {
         }
         Save();
     }
-    void Save() { try {
+    bool Save() { try {
         string file = Dir + "config.json", tmp = file + ".tmp";
         File.WriteAllText(tmp, json.Serialize(c));
         if (File.Exists(file)) File.Replace(tmp, file, file + ".bak"); else File.Move(tmp, file);
-    } catch (Exception ex) { Program.Log("не сохранено: " + ex.Message); } }
+        return true;
+    } catch (Exception ex) { Program.Log("не сохранено: " + ex.Message); return false; } }
     static string Short(string d) { var p = d.Split('#'); return p.Length > 1 ? p[1] : d; }
 
     protected override void WndProc(ref Message m) {

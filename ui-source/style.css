@@ -36,3 +36,34 @@ textarea{font:inherit;color:var(--fg);background:var(--cap);border:1px solid var
 .themes i{display:block;height:6px;margin-top:6px;border-radius:3px;background:var(--acc)}
 .opt{display:block;margin:6px 0}.opt small{display:block;margin-left:24px;color:var(--dim)}.help{margin-top:8px;font-size:13px}
 .themes button[data-theme=graphite]{background:var(--bg)}
+
+.actions{position:relative}
+.grip{cursor:grab;padding:0 6px;color:var(--dim);font-size:20px;background:transparent;border-color:transparent;user-select:none}
+.grip:active{cursor:grabbing}
+.item{position:relative}
+.item.before:before,.item.after:after{content:"";position:absolute;left:0;right:0;height:3px;border-radius:4px;background:var(--acc);pointer-events:none}
+.item.before:before{top:-5px}.item.after:after{bottom:-5px}
+.heading{justify-content:space-between}.heading h2{margin:0}
+.change{color:var(--acc)}
+.modal.move{width:min(1180px,100%)}.move p{margin:10px 0}
+.move .used:not(.sel){opacity:.5;cursor:not-allowed}
+.toast{z-index:10;pointer-events:none}
+@keyframes rise{from{opacity:0;transform:translateY(7px)}}
+@keyframes fade{from{opacity:0}}
+@keyframes zoom{from{opacity:0;transform:translateY(10px) scale(.98)}}
+@media (prefers-reduced-motion:no-preference){
+  body,section,button,input,textarea,select,.bar,.open small,.cap b,kbd,.themes i,p{
+    transition:background-color .22s,color .18s,border-color .18s,opacity .16s,
+      box-shadow .16s,transform .15s cubic-bezier(.2,.8,.2,1),filter .16s,border-bottom-width .12s}
+  button:enabled:hover{filter:brightness(1.09);box-shadow:0 2px 6px #0002}
+  button:enabled:active:not(.grip){transform:translateY(2px) scale(.97);transition-duration:65ms}
+  .cap:not(.hit):hover,.dot:hover{transform:translateY(-2px)}
+  .cap.sel,.item.on .open,.themes button.on,.dot.on{outline:none;box-shadow:0 0 0 2px var(--acc)}
+  .cap.sel,.dot.on{box-shadow:0 0 0 2px var(--fg)}
+  .overlay{animation:fade .15s ease-out}
+  .modal{animation:zoom .22s cubic-bezier(.2,.8,.2,1)}
+  .editor,.toast,.item,.hint,.obs[open]>*:not(summary){animation:rise .19s ease-out}
+  .editor .fields>*:not(.dot){animation:fade .16s ease-out}
+  .overlay.closing,.toast.closing{transition:opacity .14s;opacity:0}
+  .closing .modal{transform:translateY(6px) scale(.99);opacity:0;transition-duration:.14s}
+}
